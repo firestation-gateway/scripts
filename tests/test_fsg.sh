@@ -123,6 +123,39 @@ PKACTION_VERSION=0.106 check "polkit 0.106 supports JS" fsg_polkit_supports_js
 PKACTION_VERSION=0.105 check "polkit 0.105 does not" not fsg_polkit_supports_js
 PKACTION_VERSION=128 check "polkit 128 supports JS" fsg_polkit_supports_js
 
+# --- virtual environment (python3-venv) ---
+# python3 stub: 'python3 -m venv' works only after apt-get installed
+# python3-venv (like Debian without the package: ensurepip missing)
+venv_test() { # [preinstalled]: fsg_create_venv with stubs, in a subshell
+  local stubs="${TMP}/venv-stubs"
+  rm -rf "${stubs}" "${TMP}/venv-calls" "${TMP}/has-venv" "${TMP}/venv"
+  mkdir -p "${stubs}"
+  [[ "${1:-}" == preinstalled ]] && touch "${TMP}/has-venv"
+  cat > "${stubs}/python3" <<STUB
+#!/bin/bash
+echo "python3 \$*" >> "${TMP}/venv-calls"
+# like the real venv module: the hint goes to stdout
+[[ -e "${TMP}/has-venv" ]] || { echo "ensurepip is not available"; exit 1; }
+mkdir -p "\${@: -1}/bin"
+STUB
+  cat > "${stubs}/apt-get" <<STUB
+#!/bin/bash
+echo "apt-get \$*" >> "${TMP}/venv-calls"
+[[ " \$* " == *" python3-venv "* ]] && touch "${TMP}/has-venv"
+exit 0
+STUB
+  chmod +x "${stubs}"/*
+  ( PATH="${stubs}:${PATH}"; fsg_create_venv "${TMP}/venv" ) > "${TMP}/venv-output" 2>&1
+}
+venv_test preinstalled
+check "venv: created" test -d "${TMP}/venv/bin"
+check "venv: python3-venv not installed if present" not grep -q "^apt-get" "${TMP}/venv-calls"
+venv_test
+check "venv: python3-venv installed if missing" grep -q "^apt-get install .*python3-venv" "${TMP}/venv-calls"
+check "venv: created after installing python3-venv" test -d "${TMP}/venv/bin"
+check "venv: no ensurepip hint from the first attempt" not grep -q "ensurepip" "${TMP}/venv-output"
+check "installer creates the venv with fsg_create_venv" grep -q '^  fsg_create_venv "${path}/venv"$' "${SCRIPTS_DIR}/app/fsg/fsg.func"
+
 # --- remove old PHP front-end ---
 site="$(hostname).local.conf"
 setup_apache() { # [other site]

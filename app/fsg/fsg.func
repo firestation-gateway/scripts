@@ -76,6 +76,22 @@ fsg_download_wheel() {
 # FSG_USER
 # 
 # <wheel_path>
+# Create a virtual environment. Debian and Raspberry Pi OS ship ensurepip,
+# which 'python3 -m venv' needs, in the package python3-venv: install it
+# if creating the venv fails.
+fsg_create_venv() { # <dir>
+  local dir="$1"
+
+  # quiet: its "apt install python3.X-venv" hint would only confuse
+  python3 -m venv "${dir}" &>/dev/null && return 0
+  rm -rf "${dir}"
+  out_info "Installiere python3-venv..."
+  apt-get install -y -qq python3-venv &>/dev/null ||
+    { apt-get update -qq &>/dev/null && apt-get install -y -qq python3-venv &>/dev/null; } ||
+    out_warn "python3-venv konnte nicht installiert werden."
+  python3 -m venv "${dir}"
+}
+
 install_fsg() {
   local path="${FSG_INSTALL_PATH}"
   local app_user="${FSG_USER}"
@@ -98,7 +114,7 @@ install_fsg() {
   cd ${path}
 
   out_info "Installiere virtuelle Umgebung..."
-  python3 -m venv "${path}/venv"
+  fsg_create_venv "${path}/venv"
   . "${path}/venv/bin/activate"
   pip install -q --no-cache-dir --upgrade pip
 
