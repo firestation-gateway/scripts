@@ -82,8 +82,10 @@ install_fsg() {
   fi
 
   mkdir -p ${path}
-  find ${path}/ -xdev -mindepth 1 -not -path "${path}/web" -delete
-  
+  # only replace the virtual environment: secrets.yaml, web.yaml, the
+  # certificate and the backups of the configuration must be kept
+  rm -rf "${path}/venv"
+
   cd ${path}
 
   out_info "Installiere virtuelle Umgebung..."
