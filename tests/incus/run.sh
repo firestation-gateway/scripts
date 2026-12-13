@@ -18,6 +18,8 @@
 #   --vm             virtual machine instead of a container
 #   --keep           keep the instance (web front-end: https://<ip>:8080)
 #   --no-update      skip the second installation (update)
+#   --upgrade        upgrade test instead: 1.0.0 -> 1.0.1 -> current version
+#                    (see upgrade.sh)
 # Default gateway repository: ../firestation-gateway next to this one.
 
 set -euo pipefail
@@ -28,6 +30,7 @@ IMAGE="images:debian/12"
 VM=()
 KEEP=0
 UPDATE=1
+UPGRADE=0
 GW_REPO="${SCRIPTS_DIR}/../firestation-gateway"
 NAME="fsg-install-test-$$"
 INSTALL_CMD='sudo -E bash -c "$(curl -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/main/installFSG.sh)"'
@@ -38,6 +41,7 @@ while [[ $# -gt 0 ]]; do
     --vm) VM=(--vm); shift ;;
     --keep) KEEP=1; shift ;;
     --no-update) UPDATE=0; shift ;;
+    --upgrade) UPGRADE=1; shift ;;
     -h | --help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) GW_REPO="$1"; shift ;;
@@ -83,6 +87,11 @@ git -C "${SCRIPTS_DIR}" archive HEAD | tar -x -C "${raw}"
 echo "${version}" > "${raw}/app/fsg/latest_version"
 cp "${wheel}" "${release}/"
 echo "scripts @ $(git -C "${SCRIPTS_DIR}" rev-parse --short HEAD)"
+if [[ "${UPGRADE}" -eq 1 ]]; then
+  # shellcheck source=tests/incus/upgrade.sh
+  source "${TEST_DIR}/upgrade.sh"
+  prepare_upgrade
+fi
 
 step "Launch ${IMAGE} as ${NAME}"
 incus launch "${IMAGE}" "${NAME}" "${VM[@]}"
@@ -96,7 +105,8 @@ in_instance systemctl is-system-running --wait || true
 step "Provision (like Raspberry Pi OS Lite)"
 incus file push -r -p "${WORK}/fakehub" "${NAME}/"
 incus file push -p "${TEST_DIR}/curl-shim" "${TEST_DIR}/provision.sh" \
-  "${TEST_DIR}/verify.sh" "${NAME}/root/fsg-test/"
+  "${TEST_DIR}/verify.sh" "${TEST_DIR}/verify_upgrade.sh" \
+  "${NAME}/root/fsg-test/"
 in_instance bash /root/fsg-test/provision.sh
 
 install() { # <log file>: the install command of the README as user pi
@@ -113,14 +123,18 @@ verify() { # <password>
   incus exec "${NAME}" --env "FSG_WEB_PASSWORD=$1" -- bash /root/fsg-test/verify.sh
 }
 
-step "Install: ${INSTALL_CMD}"
-install "${WORK}/install.log"
-step "Verify installation"
-pw="$(password "${WORK}/install.log")"
-[[ -n "${pw}" ]] || { echo "FAIL: no password in the output of the installer"; exit 1; }
-verify "${pw}"
+if [[ "${UPGRADE}" -eq 1 ]]; then
+  upgrade_test
+else
+  step "Install: ${INSTALL_CMD}"
+  install "${WORK}/install.log"
+  step "Verify installation"
+  pw="$(password "${WORK}/install.log")"
+  [[ -n "${pw}" ]] || { echo "FAIL: no password in the output of the installer"; exit 1; }
+  verify "${pw}"
+fi
 
-if [[ "${UPDATE}" -eq 1 ]]; then
+if [[ "${UPGRADE}" -eq 0 && "${UPDATE}" -eq 1 ]]; then
   step "Update: install command again"
   in_instance sh -c 'echo "# kept by update" >> /opt/firestation-gateway/config.yaml'
   cert="$(in_instance sha256sum /opt/firestation-gateway/web-cert.pem)"

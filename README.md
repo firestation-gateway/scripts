@@ -77,6 +77,14 @@ pushed.
 tests/incus/run.sh [--vm] [--keep] [--no-update] [--image images:debian/12] [<gateway repository>]
 ```
 
+With `--upgrade`, the upgrade from the released versions is tested instead:
+1.0.0 and 1.0.1 (tags of the gateway repository) with the released
+installer and the PHP web front-end, then the current version with the
+current installer. The configuration contains IDs without quotes like the
+example of 1.0.x, so the installer first has to refuse the update while
+1.0.1 keeps running; after correcting them, the configuration is
+converted and everything is checked as above.
+
 Needs `incus` (user in group `incus-admin`), `git`, `python3` with `pip`
 and internet access in the instance (Debian packages, PyPI). On an arm64
 host (e.g. a Raspberry Pi 4 with 64-bit OS) the instance is arm64 too.
