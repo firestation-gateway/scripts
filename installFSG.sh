@@ -3,8 +3,13 @@
 # Copyright (c) 2026 firestation-gateway
 # License: MIT | https://raw.githubusercontent.com/firestation-gateway/scripts/main/LICENSE
 
-source <(curl -H "Cache-Control: no-cache" -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/main/misc/core.func)
-source <(curl -H "Cache-Control: no-cache" -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/main/app/fsg/fsg.func)
+# Optional (pass them with sudo -E):
+#   FSG_REF    branch of this repository to load the installer files and
+#              latest_version from (default: main), e.g. release/2.0.0
+#   FSG_WHEEL  local wheel to install instead of the latest release
+FSG_REF="${FSG_REF:-main}"
+source <(curl -H "Cache-Control: no-cache" -fsSL "https://raw.githubusercontent.com/firestation-gateway/scripts/${FSG_REF}/misc/core.func")
+source <(curl -H "Cache-Control: no-cache" -fsSL "https://raw.githubusercontent.com/firestation-gateway/scripts/${FSG_REF}/app/fsg/fsg.func")
 
 
 set -e
@@ -24,13 +29,23 @@ echo -e "${YELLOW}${BOLD}##################################${RESET}"
 echo -e "${YELLOW}${BOLD}# Installing firestation-gateway #${RESET}"
 echo -e "${YELLOW}${BOLD}##################################${RESET}"
 
-latest_version=$(fsg_latest_version)
+if [[ "${FSG_REF}" != "main" ]]; then
+    out_warn "Test-Installation: Installationsdateien von Branch ${FSG_REF}"
+fi
+if [[ -n "${FSG_WHEEL}" ]]; then
+    out_warn "Test-Installation: lokales Paket ${FSG_WHEEL}"
+    wheel_source="lokales Paket"
+else
+    wheel_source="kann heruntergeladen werden"
+fi
+
+latest_version=$(fsg_install_version)
 version=$(fsg_version)
 ask_rc=1
 if [[ -n "${version}" ]]; then
 
     echo -e "Installierte Version: ${BOLD}${version}${RESET}"
-    echo -e "Neuste Version:       ${GREEN}${BOLD}${latest_version}${RESET} (kann heruntergeladen werden)"
+    echo -e "Neuste Version:       ${GREEN}${BOLD}${latest_version}${RESET} (${wheel_source})"
     echo
     ask "Soll firestation-gateway aktualisiert werden?"
 fi
@@ -39,8 +54,10 @@ if [[ "$ask_rc" -eq 1 ]]; then
     # try stop running firestation-gateway
     systemctl stop "$FSG_SYSTEMD_SERVICE" &>/dev/null && true
 
-    out_info "Download firestation-gateway (version: ${latest_version})..."
-    wheel_path=$(fsg_download_wheel /tmp ${latest_version})
+    if [[ -z "${FSG_WHEEL}" ]]; then
+        out_info "Download firestation-gateway (version: ${latest_version})..."
+    fi
+    wheel_path=$(fsg_get_wheel /tmp ${latest_version})
     install_fsg ${wheel_path}
 fi
 

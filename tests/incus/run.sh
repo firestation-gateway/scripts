@@ -10,7 +10,8 @@
 #
 # Steps: fresh Debian 12 instance (like Raspberry Pi OS Lite Bookworm) ->
 # install command as user 'pi' -> checks (verify.sh) -> install command
-# again (update) -> checks again.
+# again (update) -> checks again -> test installation with FSG_REF and
+# FSG_WHEEL (part of the update) -> checks again.
 #
 # Usage: tests/incus/run.sh [options] [<gateway repository>]
 #   --image <image>  default: images:debian/12 (arm64 on a Pi/arm64 host)
@@ -133,6 +134,27 @@ if [[ "${UPDATE}" -eq 1 ]]; then
   [[ -z "$(password "${WORK}/update.log")" ]] ||
     { echo "FAIL: update set a new password of the web front-end"; exit 1; }
   echo "ok:   password of the web front-end kept (login with the old one below)"
+  verify "${pw}"
+
+  step "Test installation: FSG_REF (branch) and FSG_WHEEL (local wheel)"
+  # the scripts only on branch test/ref, no release to download: the
+  # installer must use both overrides
+  hub=/fakehub/raw/firestation-gateway/scripts
+  in_instance mkdir -p "${hub}/test"
+  in_instance mv "${hub}/main" "${hub}/test/ref"
+  in_instance rm -rf /fakehub/github/firestation-gateway/firestation-gateway/releases
+  incus file push "${wheel}" "${NAME}/tmp/"
+  in_instance install -o pi -g pi -m 644 "/tmp/${wheel##*/}" "/home/pi/${wheel##*/}"
+  test_cmd="${INSTALL_CMD/scripts\/main\//scripts/test/ref/}"
+  in_instance su - pi -c \
+    "export OPT_FORCE=1 FSG_REF=test/ref FSG_WHEEL=${wheel##*/}; ${test_cmd}" 2>&1 |
+    tee "${WORK}/test-install.log"
+  [[ "${PIPESTATUS[0]}" -eq 0 ]] || { echo "FAIL: test installation"; exit 1; }
+  for text in "Installationsdateien von Branch test/ref" "lokales Paket ${wheel##*/}"; do
+    grep -qF "${text}" "${WORK}/test-install.log" ||
+      { echo "FAIL: '${text}' not in the output"; exit 1; }
+  done
+  echo "ok:   installed from branch test/ref with the local wheel"
   verify "${pw}"
 fi
 

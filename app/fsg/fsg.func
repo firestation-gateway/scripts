@@ -15,9 +15,15 @@ FSG_WEB_SYSTEMD_SERVICE=firestation-gateway-web.service
 FSG_WEB_PORT=8080
 # status file of the gateway (RuntimeDirectory of its unit)
 FSG_STATUS_FILE=/run/firestation-gateway/status.json
+# branch (or tag) of this repository the installer loads its files and
+# latest_version from, e.g. FSG_REF=release/2.0.0 to test a release
+FSG_REF=${FSG_REF:-main}
+FSG_RAW_URL="https://raw.githubusercontent.com/firestation-gateway/scripts/${FSG_REF}"
+# local wheel to install instead of downloading the latest release
+FSG_WHEEL=${FSG_WHEEL:-}
 
 fsg_latest_version() {
-  version=$(curl -H "Cache-Control: no-cache" -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/main/app/fsg/latest_version)
+  version=$(curl -H "Cache-Control: no-cache" -fsSL "${FSG_RAW_URL}/app/fsg/latest_version")
   if [[ -z "$version" ]]; then
     echo "0.0.0"
     return 1
@@ -57,6 +63,29 @@ fsg_check_config() {
     out "${TAB}${line}"
   done <<< "${output}"
   return 1
+}
+
+# version to install: of the local wheel (FSG_WHEEL) or the latest release
+fsg_install_version() {
+  if [[ -n "${FSG_WHEEL}" ]]; then
+    basename "${FSG_WHEEL}" | cut -d- -f2
+  else
+    fsg_latest_version
+  fi
+}
+
+# <download_path> <version>: path of the wheel to install, the local wheel
+# (FSG_WHEEL) or the downloaded release
+fsg_get_wheel() {
+  if [[ -n "${FSG_WHEEL}" ]]; then
+    if [[ ! -f "${FSG_WHEEL}" ]]; then
+      out_err "Wheel nicht gefunden: ${FSG_WHEEL}" >&2
+      return 1
+    fi
+    realpath "${FSG_WHEEL}"
+  else
+    fsg_download_wheel "$@"
+  fi
 }
 
 # <download_path> [<version> default latest version]

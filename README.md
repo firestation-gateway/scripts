@@ -20,6 +20,28 @@ A polkit rule (`/etc/polkit-1/rules.d/50-firestation-gateway.rules`)
 allows the gateway user to start, stop and restart
 `firestation-gateway.service` from the web front-end, nothing else.
 
+### Test installation (before a release)
+
+Two optional variables (passed on by `sudo -E`) install a version that is
+not released yet:
+
+- `FSG_REF`: branch of this repository to load the installer files and
+  `app/fsg/latest_version` from (default `main`), e.g. `release/2.0.0`.
+- `FSG_WHEEL`: local wheel to install instead of downloading the release,
+  e.g. one built with `build-wheel.sh` and copied to the Pi.
+
+```sh
+export FSG_REF=release/2.0.0
+sudo -E bash -c "$(curl -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/${FSG_REF}/installFSG.sh)"
+
+FSG_WHEEL=firestation_gateway-2.0.0rc1-py3-none-any.whl \
+  sudo -E bash -c "$(curl -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/main/installFSG.sh)"
+```
+
+With `FSG_REF` alone, the version named in `latest_version` of that branch
+is downloaded from its GitHub (pre-)release, e.g. `2.0.0rc1`. The
+installer marks such an installation with a warning.
+
 ## Tests
 
 The functions of `app/fsg/fsg.func` can be tested without root, the
@@ -36,7 +58,9 @@ tests/test_fsg.sh <path to a venv with firestation-gateway[web]>
 and checks the result: services, configuration, polkit rule, login to the
 web front-end, a simulated alarm, start/stop/restart from the web
 front-end, reload. Then it runs the install command again (update) and
-checks that configuration, certificate and function are kept.
+checks that configuration, certificate and function are kept. Finally it
+installs once more with `FSG_REF` and `FSG_WHEEL` (scripts only on a test
+branch, no release to download).
 
 Requests to GitHub are answered from local files in the instance, so the
 committed state (HEAD) of this repository and a wheel built from the

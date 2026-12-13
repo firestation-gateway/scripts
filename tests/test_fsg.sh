@@ -156,6 +156,60 @@ check "venv: created after installing python3-venv" test -d "${TMP}/venv/bin"
 check "venv: no ensurepip hint from the first attempt" not grep -q "ensurepip" "${TMP}/venv-output"
 check "installer creates the venv with fsg_create_venv" grep -q '^  fsg_create_venv "${path}/venv"$' "${SCRIPTS_DIR}/app/fsg/fsg.func"
 
+# --- source of the installer (FSG_REF) and local wheel (FSG_WHEEL) ---
+# curl stub: logs the call, answers "9.9.9" (latest_version)
+CURL_STUBS="${TMP}/curl-stubs"
+mkdir -p "${CURL_STUBS}"
+cat > "${CURL_STUBS}/curl" <<STUB
+#!/bin/bash
+echo "curl \$*" >> "${TMP}/curl-calls"
+echo "9.9.9"
+STUB
+chmod +x "${CURL_STUBS}/curl"
+with_curl() { # <command...>: with the curl stub, in a subshell
+  rm -f "${TMP}/curl-calls"
+  touch "${TMP}/curl-calls"
+  ( PATH="${CURL_STUBS}:${PATH}"; "$@" )
+}
+RAW=https://raw.githubusercontent.com/firestation-gateway/scripts
+
+unset FSG_REF FSG_WHEEL
+load "${TMP}/new"
+check "latest version: default" test "$(with_curl fsg_latest_version)" = "9.9.9"
+check "latest version: from main" grep -qF "${RAW}/main/app/fsg/latest_version" "${TMP}/curl-calls"
+check "install version: latest release" test "$(with_curl fsg_install_version)" = "9.9.9"
+wheel_path="$(with_curl fsg_get_wheel "${TMP}" 9.9.9)"
+check "wheel: downloaded from the release" grep -qF "releases/download/9.9.9/firestation_gateway-9.9.9-py3-none-any.whl" "${TMP}/curl-calls"
+check "wheel: path of the download" test "${wheel_path}" = "${TMP}/firestation_gateway-9.9.9-py3-none-any.whl"
+
+export FSG_REF=release/2.0.0
+load "${TMP}/new"
+with_curl fsg_latest_version > /dev/null
+check "FSG_REF: latest version from the branch" grep -qF "${RAW}/release/2.0.0/app/fsg/latest_version" "${TMP}/curl-calls"
+unset FSG_REF
+
+mkdir -p "${TMP}/wheels"
+touch "${TMP}/wheels/firestation_gateway-2.0.0rc1-py3-none-any.whl"
+export FSG_WHEEL=firestation_gateway-2.0.0rc1-py3-none-any.whl
+load "${TMP}/new"
+check "FSG_WHEEL: version of the wheel" test "$(cd "${TMP}/wheels" && with_curl fsg_install_version)" = "2.0.0rc1"
+wheel_path="$(cd "${TMP}/wheels" && with_curl fsg_get_wheel "${TMP}" 2.0.0rc1)"
+check "FSG_WHEEL: absolute path (install_fsg changes the directory)" test "${wheel_path}" = "${TMP}/wheels/${FSG_WHEEL}"
+check "FSG_WHEEL: nothing downloaded" test ! -s "${TMP}/curl-calls"
+check "FSG_WHEEL: missing file is an error" not with_curl fsg_get_wheel "${TMP}" 2.0.0rc1 2> /dev/null
+unset FSG_WHEEL
+
+installer="$(cat "${SCRIPTS_DIR}/installFSG.sh")"
+check "installer: functions from FSG_REF" grep -qF 'scripts/${FSG_REF}/misc/core.func' <<< "${installer}"
+check "installer: fsg.func from FSG_REF" grep -qF 'scripts/${FSG_REF}/app/fsg/fsg.func' <<< "${installer}"
+check "installer: FSG_REF defaults to main" grep -qF 'FSG_REF="${FSG_REF:-main}"' <<< "${installer}"
+check "installer: wheel with fsg_get_wheel" grep -q 'fsg_get_wheel ' <<< "${installer}"
+fixed_branch() { # URLs with a fixed branch (license comments aside)
+  grep -h "scripts/main/" "${SCRIPTS_DIR}/installFSG.sh" "${SCRIPTS_DIR}/app/fsg/fsg.func" |
+    grep -v "License:"
+}
+check "no fixed branch left" not fixed_branch
+
 # --- remove old PHP front-end ---
 site="$(hostname).local.conf"
 setup_apache() { # [other site]
