@@ -62,6 +62,9 @@ fsg_check_config() {
   while IFS= read -r line; do
     out "${TAB}${line}"
   done <<< "${output}"
+  if grep -q "put the value in quotes" <<< "${output}"; then
+    out_info "Hinweis: Nummern (dest, ric, zipcode) müssen in Anführungszeichen stehen, z. B. dest: \"0123456\""
+  fi
   return 1
 }
 
@@ -144,8 +147,6 @@ fsg_check_update() {
     out_err "Die neue Version konnte nicht probeweise installiert werden."
     rc=1
   elif ! fsg_check_config "${cfg}" "${dir}/venv/bin/firestation-gw"; then
-    out "${TAB}Nummern wie dest, ric und zipcode müssen in Anführungszeichen stehen,"
-    out "${TAB}z. B. dest: \"0123456\""
     rc=1
   fi
   rm -rf "${dir}"
