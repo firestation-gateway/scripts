@@ -304,6 +304,76 @@ before() { # <pattern> <pattern>: order in installFSG.sh
 check "installer: download before stopping the gateway" before "fsg_get_wheel " "systemctl stop"
 check "installer: check before stopping the gateway" before "fsg_check_update " "systemctl stop"
 
+
+# --- update with the old PHP front-end ---
+new_install "${TMP}/oldweb"
+load "${TMP}/oldweb"
+confirm() { # <version> <answer>: 1 = Ja, 2 = Nein
+  OPT_FORCE=0 fsg_confirm_old_web_removal "$1" <<< "$2" > "${TMP}/confirm-output" 2>&1
+}
+rm -rf "${TMP:?}/apache2" "${TMP:?}/sudoers"
+check "old front-end: not found" not fsg_has_old_web
+check "old front-end: no question without it" confirm 2.0.0 2
+check "old front-end: no notice without it" test ! -s "${TMP}/confirm-output"
+setup_apache
+check "old front-end: found" fsg_has_old_web
+check "old front-end: no question before 2.0.0" confirm 1.0.1 2
+check "old front-end: 2.0.0 accepted" confirm 2.0.0 1
+check "old front-end: notice shown" grep -q "nicht mehr kompatibel" "${TMP}/confirm-output"
+check "old front-end: release candidate refused" not confirm 2.0.0rc1 2
+check "old front-end: no answer is not a yes" not confirm 2.0.0 ""
+check "old front-end: question alone removes nothing" fsg_has_old_web
+
+# the complete installer up to the question, 1.0.1 installed
+printf '#!/bin/bash\necho 1.0.1\n' > "${TMP}/oldweb/venv/bin/python3"
+mkdir -p "${TMP}/hub-stubs"
+cat > "${TMP}/hub-stubs/curl" <<EOF
+#!/bin/bash
+echo "\$*" >> "${TMP}/curl-calls"
+url="\${!#}"
+case "\${url}" in
+  */latest_version) echo 2.0.0 ;;
+  */scripts/main/*) cat "${SCRIPTS_DIR}/\${url#*/scripts/main/}" ;;
+  *) exit 22 ;;
+esac
+EOF
+chmod +x "${TMP}/hub-stubs/curl"
+: > "${TMP}/calls"
+: > "${TMP}/curl-calls"
+run_installer() { # answers: update yes, remove the old front-end no
+  printf '1\n2\n' | env -u FSG_REF -u FSG_WHEEL -u OPT_FORCE \
+    SUDO_USER="$(id -un)" PATH="${TMP}/hub-stubs:${PATH}" \
+    bash "${SCRIPTS_DIR}/installFSG.sh" > "${TMP}/installer-output" 2>&1
+}
+# without the question the installer would go on: do not run it then
+if declare -F fsg_confirm_old_web_removal > /dev/null; then
+  check "installer: ends without error if refused" run_installer
+  check "installer: says that nothing was changed" grep -q "Es wurde nichts verändert" "${TMP}/installer-output"
+  check "installer: nothing downloaded if refused" not grep -q "/releases/" "${TMP}/curl-calls"
+  check "installer: no system command if refused" test ! -s "${TMP}/calls"
+  check "installer: old front-end kept if refused" fsg_has_old_web
+fi
+new_install "${TMP}/oldweb"
+
+# after the update, independent of the answer to the web front-end
+web_unit="${TMP:?}/systemd/firestation-gateway-web.service"
+rm -f "${web_unit:?}"
+: > "${TMP}/calls"
+fsg_finish_web_update > /dev/null
+check "after update: old front-end removed" not fsg_has_old_web
+check "after update: no web service to restart" not grep -q "try-restart" "${TMP}/calls"
+: > "${TMP}/calls"
+touch "${web_unit}"
+fsg_finish_web_update > /dev/null
+check "after update: new front-end restarted" grep -q "systemctl try-restart firestation-gateway-web.service" "${TMP}/calls"
+check "after update: foreign Apache not touched" not grep -q "apt-get purge" "${TMP}/calls"
+setup_apache
+new_install "${TMP}/oldweb" old
+fsg_finish_web_update > /dev/null
+check "after update to 1.0.x: old front-end kept" fsg_has_old_web
+check "installer: question before the download" before "fsg_confirm_old_web_removal " "fsg_get_wheel "
+check "installer: old front-end removed after the update" before "    install_fsg " "fsg_finish_web_update"
+
 if [[ "${FAILED}" -ne 0 ]]; then
   echo "TESTS FAILED"
   exit 1

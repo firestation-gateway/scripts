@@ -51,6 +51,13 @@ if [[ -n "${version}" ]]; then
 fi
 
 if [[ "$ask_rc" -eq 1 ]]; then
+    # before anything is changed
+    if ! fsg_confirm_old_web_removal "${latest_version}"; then
+        out
+        out_info "Update abgebrochen. Es wurde nichts verändert."
+        exit 0
+    fi
+
     if [[ -z "${FSG_WHEEL}" ]]; then
         out_info "Download firestation-gateway (version: ${latest_version})..."
     fi
@@ -66,6 +73,7 @@ if [[ "$ask_rc" -eq 1 ]]; then
     systemctl stop "$FSG_SYSTEMD_SERVICE" &>/dev/null && true
 
     install_fsg ${wheel_path}
+    fsg_finish_web_update
 fi
 
 echo
