@@ -254,6 +254,56 @@ check "converted to v2" not fsg_config_is_v1 "${FSG_INSTALL_PATH}/config.yaml"
 check "tokens moved to secrets.yaml" grep -q "tetracontrol_token" "${FSG_INSTALL_PATH}/secrets.yaml"
 check "converted config is valid" "${FSG_INSTALL_PATH}/venv/bin/firestation-gw" --check-config --config "${FSG_INSTALL_PATH}/config.yaml"
 
+# --- check before an update: the installed gateway must not be touched ---
+export FSG_TMP_DIR="${TMP}/check"
+mkdir -p "${FSG_TMP_DIR}"
+# [pip exit code]: fsg_check_update with a fake venv (instead of PyPI), in
+# a subshell; output in ${TMP}/update-output
+check_update() {
+  local pip_rc="${1:-0}"
+  rm -f "${TMP}/calls" "${TMP}/pip-calls"
+  touch "${TMP}/calls" "${TMP}/pip-calls"
+  (
+    fsg_create_venv() {
+      new_install "${1%/venv}"
+      printf '#!/bin/bash\necho "pip $*" >> "%s"\nexit %s\n' \
+        "${TMP}/pip-calls" "${pip_rc}" > "$1/bin/pip"
+      chmod +x "$1/bin/pip"
+    }
+    fsg_check_update "${TMP}/new.whl"
+  ) > "${TMP}/update-output" 2>&1
+}
+new_install "${TMP}/installed" old
+load "${TMP}/installed"
+cp "${GW_VENV}/../tests/data/config_v1.yaml" "${FSG_INSTALL_PATH}/config.yaml"
+check "update check: valid configuration" check_update
+check "update check: new version installed for the check" grep -q "^pip install .*new.whl" "${TMP}/pip-calls"
+check "update check: temporary files removed" test -z "$(ls -A "${FSG_TMP_DIR}")"
+check "update check: no service stopped" not grep -q "systemctl" "${TMP}/calls"
+
+sed -i 's/dest: .*/dest: 0123456/' "${FSG_INSTALL_PATH}/config.yaml"
+sum="$(sha256sum "${FSG_INSTALL_PATH}/config.yaml")"
+check "update check: invalid configuration refused" not check_update
+check "update check: error shown" grep -q "RWM_alarm.dest" "${TMP}/update-output"
+check "update check: configuration not changed" test "$(sha256sum "${FSG_INSTALL_PATH}/config.yaml")" = "${sum}"
+check "update check: temporary files removed after an error" test -z "$(ls -A "${FSG_TMP_DIR}")"
+
+cp "${GW_VENV}/../tests/data/config_v1.yaml" "${FSG_INSTALL_PATH}/config.yaml"
+check "update check: refused if the new version cannot be installed" not check_update 1
+
+rm -rf "${TMP}/installed/venv"
+check "update check: skipped without installed version" check_update
+check "update check: nothing installed then" test ! -s "${TMP}/pip-calls"
+
+line_of() { grep -n -- "$1" "${SCRIPTS_DIR}/installFSG.sh" | head -1 | cut -d: -f1; }
+before() { # <pattern> <pattern>: order in installFSG.sh
+  local a b
+  a="$(line_of "$1")"; b="$(line_of "$2")"
+  [[ -n "${a}" && -n "${b}" && "${a}" -lt "${b}" ]]
+}
+check "installer: download before stopping the gateway" before "fsg_get_wheel " "systemctl stop"
+check "installer: check before stopping the gateway" before "fsg_check_update " "systemctl stop"
+
 if [[ "${FAILED}" -ne 0 ]]; then
   echo "TESTS FAILED"
   exit 1
