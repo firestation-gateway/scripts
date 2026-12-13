@@ -6,8 +6,12 @@
 #   3. update to the current gateway with the current installer. The
 #      configuration has IDs without quotes, like the example configuration
 #      of 1.0.x: the installer has to refuse the update, 1.0.1 keeps running
-#   4. IDs corrected, installer again: configuration converted to version 2,
-#      then all checks of verify.sh
+#   4. IDs corrected, removal of the PHP web front-end answered with
+#      "Nein": nothing may change
+#   5. the same with "Ja", new web front-end "Nein": configuration converted
+#      to version 2, PHP web front-end removed, no new one
+#   6. installer again with the new web front-end, then all checks of
+#      verify.sh
 
 # released installer of 1.0.1 (scripts/main); used for 1.0.0 too, only
 # latest_version differs
@@ -117,9 +121,33 @@ upgrade_test() { # sets ${pw}
   echo "ok:   gateway not interrupted (same process)"
   verify_upgrade old 1.0.1
 
-  step "Correct the IDs, installer again"
+  step "Correct the IDs, removal of the PHP web front-end: Nein"
   in_instance sed -i 's/dest: 1234567/dest: "1234567"/' \
     /opt/firestation-gateway/config.yaml
+  sum="$(config_sum)"
+  web="$(php_web_state)"
+  install_answers "${WORK}/install-no.log" "1 2"
+  for text in "nicht mehr kompatibel" "Es wurde nichts verändert"; do
+    grep -qF "${text}" "${WORK}/install-no.log" ||
+      { echo "FAIL: '${text}' not in the output"; exit 1; }
+    echo "ok:   output contains '${text}'"
+  done
+  [[ "$(config_sum)" == "${sum}" && "$(php_web_state)" == "${web}" &&
+    "$(gateway_pid)" == "${pid}" ]] ||
+    { echo "FAIL: configuration, web front-end or gateway changed"; exit 1; }
+  echo "ok:   configuration, PHP web front-end and gateway process unchanged"
+  verify_upgrade old 1.0.1
+
+  step "Update to ${version}, new web front-end: Nein"
+  # update, remove the old front-end, convert the configuration: Ja
+  install_answers "${WORK}/install-no-web.log" "1 1 1 2"
+  verify_upgrade new "${version}"
+  if in_instance curl -sk -o /dev/null https://localhost:8080/; then
+    echo "FAIL: a web front-end still answers"; exit 1
+  fi
+  echo "ok:   no web front-end on port 8080"
+
+  step "Installer again, with the new web front-end"
   install "${WORK}/install-new.log"
   pw="$(password "${WORK}/install-new.log")"
   [[ -n "${pw}" ]] || { echo "FAIL: no password in the output of the installer"; exit 1; }
