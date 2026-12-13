@@ -285,8 +285,13 @@ sed -i 's/dest: .*/dest: 0123456/' "${FSG_INSTALL_PATH}/config.yaml"
 sum="$(sha256sum "${FSG_INSTALL_PATH}/config.yaml")"
 check "update check: invalid configuration refused" not check_update
 check "update check: error shown" grep -q "RWM_alarm.dest" "${TMP}/update-output"
+check "update check: hint about missing quotes" grep -q "INFO.*Anführungszeichen" "${TMP}/update-output"
 check "update check: configuration not changed" test "$(sha256sum "${FSG_INSTALL_PATH}/config.yaml")" = "${sum}"
 check "update check: temporary files removed after an error" test -z "$(ls -A "${FSG_TMP_DIR}")"
+
+sed -i 's/dest: .*/dest: "12a"/' "${FSG_INSTALL_PATH}/config.yaml"
+check "update check: other error refused" not check_update
+check "update check: no hint about quotes then" not grep -q "Anführungszeichen" "${TMP}/update-output"
 
 cp "${GW_VENV}/../tests/data/config_v1.yaml" "${FSG_INSTALL_PATH}/config.yaml"
 check "update check: refused if the new version cannot be installed" not check_update 1
