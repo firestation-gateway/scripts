@@ -39,17 +39,17 @@ fsg_version() {
   fi
 }
 
-# Validate the configuration file with the installed firestation-gateway.
-# Prints the errors found.
-# <config_path>
+# Validate the configuration file with the installed firestation-gateway
+# (or another one). Prints the errors found.
+# <config_path> [<firestation-gw>]
 # return: 0 if valid (or check not supported by installed version), else 1
 fsg_check_config() {
   local cfg="${1}"
-  local app="${FSG_INSTALL_PATH}/venv/bin/firestation-gw"
+  local app="${2:-${FSG_INSTALL_PATH}/venv/bin/firestation-gw}"
   local output
 
   if ! "${app}" --help 2>/dev/null | grep -q -- "--check-config"; then
-    out_warn "Installierte Version unterstützt keine Konfigurationsprüfung."
+    out_warn "Diese Version unterstützt keine Konfigurationsprüfung."
     return 0
   fi
 
@@ -119,6 +119,51 @@ fsg_create_venv() { # <dir>
     { apt-get update -qq &>/dev/null && apt-get install -y -qq python3-venv &>/dev/null; } ||
     out_warn "python3-venv konnte nicht installiert werden."
   python3 -m venv "${dir}"
+}
+
+# Before an update: can the new version be installed and does it accept the
+# existing configuration? Uses a temporary virtual environment, the
+# installed gateway keeps running and nothing of it is changed.
+# <wheel_path>
+# return: 0 if the update is possible (or nothing is installed), else 1
+fsg_check_update() {
+  local wheel_path="${1}"
+  local cfg="${FSG_INSTALL_PATH}/config.yaml"
+  local dir
+  local rc=0
+
+  if [[ ! -f "${cfg}" || ! -x "${FSG_INSTALL_PATH}/venv/bin/python3" ]]; then
+    return 0
+  fi
+  out_info "Prüfe die Konfiguration mit der neuen Version (das Gateway läuft solange weiter)..."
+  # not /tmp: may be a small RAM disk
+  dir=$(mktemp -d "${FSG_TMP_DIR:-/var/tmp}/fsg-check.XXXXXX") || return 1
+  if ! fsg_create_venv "${dir}/venv" ||
+    ! "${dir}/venv/bin/pip" install -q --no-cache-dir \
+      --disable-pip-version-check "${wheel_path}"; then
+    out_err "Die neue Version konnte nicht probeweise installiert werden."
+    rc=1
+  elif ! fsg_check_config "${cfg}" "${dir}/venv/bin/firestation-gw"; then
+    out "${TAB}Nummern wie dest, ric und zipcode müssen in Anführungszeichen stehen,"
+    out "${TAB}z. B. dest: \"0123456\""
+    rc=1
+  fi
+  rm -rf "${dir}"
+  return "${rc}"
+}
+
+# Message if fsg_check_update refused the update
+# <installed_version>
+fsg_update_refused() {
+  out
+  out_warn "Update abgebrochen. Version ${1} ist unverändert installiert."
+  if systemctl is-active --quiet "${FSG_SYSTEMD_SERVICE}"; then
+    out_ok "Das Gateway läuft weiter."
+  else
+    out_warn "Das Gateway läuft nicht: ${FSG_SYSTEMD_SERVICE}"
+  fi
+  out "${TAB}Fehler beheben (Konfiguration: ${FSG_INSTALL_PATH}/config.yaml)"
+  out "${TAB}und das Installationsskript erneut ausführen."
 }
 
 install_fsg() {

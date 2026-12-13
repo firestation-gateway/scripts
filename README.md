@@ -16,6 +16,12 @@ web front-end (`https://<host>.local:8080`, own service
 `firestation-gateway-web`). On update, only the virtual environment is
 replaced; the configuration, secrets, password of the web front-end and
 the backups are kept. An old PHP web front-end (Apache) is removed.
+
+Before an update, the new version is installed in a temporary directory
+and checks the existing configuration. If it is invalid (e.g. IDs without
+quotes from version 1.0.x) or the new version cannot be installed, the
+update is aborted and the installed gateway keeps running.
+
 A polkit rule (`/etc/polkit-1/rules.d/50-firestation-gateway.rules`)
 allows the gateway user to start, stop and restart
 `firestation-gateway.service` from the web front-end, nothing else.
