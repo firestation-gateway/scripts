@@ -56,7 +56,8 @@ install_fsg() {
   fi
 
   mkdir -p ${path}
-  find ${path}/ -xdev -mindepth 1 -not -path "${path}/web" -delete
+  # keep the web front-end: the directory and everything in it
+  find ${path}/ -xdev -mindepth 1 -not -path "${path}/web" -not -path "${path}/web/*" -delete
   
   cd ${path}
 
@@ -77,7 +78,13 @@ install_fsg() {
       out_info "Konfigurationsdatei: Wird generiert..."
   fi
 
-  chown -R ${app_user}:${app_user} ${path}
+  # the web front-end belongs to the web server user
+  find ${path} -path "${path}/web" -prune -o -exec chown -h ${app_user}:${app_user} {} +
+  # an installed web front-end needs access to the restored configuration
+  if [[ -d "${path}/web" ]] && getent passwd "${WEB_USER}" >/dev/null; then
+    chgrp ${WEB_USER} ${path}/config.yaml
+    chmod 0660 ${path}/config.yaml
+  fi
   # user need access to gpio
   usermod -aG gpio ${app_user}
 
