@@ -28,3 +28,25 @@ system commands are replaced by stubs:
 ```sh
 tests/test_fsg.sh <path to a venv with firestation-gateway[web]>
 ```
+
+### Complete installation in an Incus instance
+
+`tests/incus/run.sh` runs the install command above unchanged as user
+`pi` in a fresh Debian 12 instance (like Raspberry Pi OS Lite Bookworm)
+and checks the result: services, configuration, polkit rule, login to the
+web front-end, a simulated alarm, start/stop/restart from the web
+front-end, reload. Then it runs the install command again (update) and
+checks that configuration, certificate and function are kept.
+
+Requests to GitHub are answered from local files in the instance, so the
+committed state (HEAD) of this repository and a wheel built from the
+committed state of the gateway repository are tested, nothing has to be
+pushed.
+
+```sh
+tests/incus/run.sh [--vm] [--keep] [--no-update] [--image images:debian/12] [<gateway repository>]
+```
+
+Needs `incus` (user in group `incus-admin`), `git`, `python3` with `pip`
+and internet access in the instance (Debian packages, PyPI). On an arm64
+host (e.g. a Raspberry Pi 4 with 64-bit OS) the instance is arm64 too.

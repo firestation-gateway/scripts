@@ -1,0 +1,16 @@
+#!/bin/bash
+# Test container: requests to GitHub are answered from local files
+# (${FAKEHUB}, prepared by run.sh), so the install command runs unchanged,
+# but with the local, not yet pushed versions. Other URLs are not touched.
+FAKEHUB="${FAKEHUB:-/fakehub}"
+args=()
+for arg in "$@"; do
+  case "${arg}" in
+    https://raw.githubusercontent.com/*)
+      arg="file://${FAKEHUB}/raw/${arg#https://raw.githubusercontent.com/}" ;;
+    https://github.com/*)
+      arg="file://${FAKEHUB}/github/${arg#https://github.com/}" ;;
+  esac
+  args+=("${arg}")
+done
+exec /usr/bin/curl "${args[@]}"
