@@ -24,6 +24,32 @@ fsg_version() {
   fi
 }
 
+# Validate the configuration file with the installed firestation-gateway.
+# Prints the errors found.
+# <config_path>
+# return: 0 if valid (or check not supported by installed version), else 1
+fsg_check_config() {
+  local cfg="${1}"
+  local app="${FSG_INSTALL_PATH}/venv/bin/firestation-gw"
+  local output
+
+  if ! "${app}" --help 2>/dev/null | grep -q -- "--check-config"; then
+    out_warn "Installierte Version unterstützt keine Konfigurationsprüfung."
+    return 0
+  fi
+
+  if output=$("${app}" --check-config --config "${cfg}" 2>&1); then
+    out_ok "Konfiguration gültig: ${cfg}"
+    return 0
+  fi
+
+  out_err "Konfiguration ungültig: ${cfg}"
+  while IFS= read -r line; do
+    out "${TAB}${line}"
+  done <<< "${output}"
+  return 1
+}
+
 # <download_path> [<version> default latest version]
 # return: wheel-file-path
 fsg_download_wheel() {
@@ -81,17 +107,36 @@ install_fsg() {
   # user need access to gpio
   usermod -aG gpio ${app_user}
 
-  setup_systemd_service
+  # do not start the service with an invalid configuration, it would
+  # only fail and restart over and over
+  local config_valid=1
+  if ! fsg_check_config "${path}/config.yaml"; then
+    config_valid=0
+  fi
+
+  setup_systemd_service ${config_valid}
 
   out 
   out "${BOLD}Verzeichnis: ${path}${RESET}"
   out "${BOLD}Benutzer:    ${app_user}${RESET}"
   out
 
-  out_ok "Firestation Installation erfolgreich."
+  if [[ ${config_valid} -eq 1 ]]; then
+    out_ok "Firestation Installation erfolgreich."
+  else
+    out_warn "Firestation installiert, aber der Dienst wurde NICHT gestartet!"
+    out "${TAB}1. Fehler in ${path}/config.yaml beheben"
+    if [[ -n "${bkp_path:-}" ]]; then
+      out "${TAB}   (Sicherung der alten Konfiguration: ${bkp_path})"
+    fi
+    out "${TAB}2. Prüfen:  ${path}/venv/bin/firestation-gw --check-config --config ${path}/config.yaml"
+    out "${TAB}3. Starten: sudo systemctl start ${FSG_SYSTEMD_SERVICE}"
+  fi
 }
 
+# [<start> default 1: enable and start; 0: only enable]
 setup_systemd_service() {
+  local start="${1:-1}"
   local path="/etc/systemd/system/${FSG_SYSTEMD_SERVICE}"
   local app_path="${FSG_INSTALL_PATH}/venv/bin/firestation-gw"
   local app_wdir="${FSG_INSTALL_PATH}"
@@ -116,9 +161,15 @@ WantedBy=multi-user.target
 EOF"
 
   systemctl daemon-reload
-  systemctl enable --now "$service_name"
-  systemctl restart "$service_name"
-  out_ok "Service aktiv: $service_name"
+  if [[ "${start}" -eq 1 ]]; then
+    systemctl enable --now "$service_name"
+    systemctl restart "$service_name"
+    out_ok "Service aktiv: $service_name"
+  else
+    systemctl enable "$service_name"
+    systemctl stop "$service_name" &>/dev/null || true
+    out_warn "Service aktiviert, aber nicht gestartet: $service_name"
+  fi
 
 }
 
