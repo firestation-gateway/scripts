@@ -51,13 +51,20 @@ if [[ -n "${version}" ]]; then
 fi
 
 if [[ "$ask_rc" -eq 1 ]]; then
-    # try stop running firestation-gateway
-    systemctl stop "$FSG_SYSTEMD_SERVICE" &>/dev/null && true
-
     if [[ -z "${FSG_WHEEL}" ]]; then
         out_info "Download firestation-gateway (version: ${latest_version})..."
     fi
     wheel_path=$(fsg_get_wheel /tmp ${latest_version})
+
+    # the installed gateway only stops if the update will work
+    if ! fsg_check_update "${wheel_path}"; then
+        fsg_update_refused "${version}"
+        exit 1
+    fi
+
+    # try stop running firestation-gateway
+    systemctl stop "$FSG_SYSTEMD_SERVICE" &>/dev/null && true
+
     install_fsg ${wheel_path}
 fi
 
