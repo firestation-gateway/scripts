@@ -134,31 +134,58 @@ install_fsg() {
   fi
 }
 
-# [<start> default 1: enable and start; 0: only enable]
-setup_systemd_service() {
-  local start="${1:-1}"
-  local path="/etc/systemd/system/${FSG_SYSTEMD_SERVICE}"
+# Does the installed firestation-gateway support systemd notify
+# (READY/WATCHDOG)? Older versions do not, 'Type=notify' would make the
+# start fail.
+fsg_supports_notify() {
+  "${FSG_INSTALL_PATH}/venv/bin/python3" -c "import firestation_gateway.systemd" &>/dev/null
+}
+
+# Output the systemd unit of firestation-gateway
+fsg_service_unit() {
   local app_path="${FSG_INSTALL_PATH}/venv/bin/firestation-gw"
   local app_wdir="${FSG_INSTALL_PATH}"
   local app_user="${FSG_USER}"
-  local service_name="${FSG_SYSTEMD_SERVICE}"
+  local notify=""
 
-  out_info "Aktiviere Firestation Gateway Service..."
+  if fsg_supports_notify; then
+    # the gateway sends READY=1 when started and WATCHDOG=1 every second
+    # while healthy. WatchdogSec is longer than the stop timeout of the
+    # gateway (30 s), so handling queued alarms on stop is not killed.
+    notify="Type=notify
+WatchdogSec=60
+TimeoutStopSec=60"
+  fi
 
-  sh -c "cat <<EOF > ${path}
+  cat <<EOF
 [Unit]
 Description=Firestation Gateway
 After=network.target
+# never give up restarting: this is an alarm system
+StartLimitIntervalSec=0
 
 [Service]
-WorkingDirectory=${app_wdir}
+${notify:+${notify}
+}WorkingDirectory=${app_wdir}
 ExecStart=${app_path}
 Restart=always
+RestartSec=5
 User=${app_user}
 
 [Install]
 WantedBy=multi-user.target
-EOF"
+EOF
+}
+
+# [<start> default 1: enable and start; 0: only enable]
+setup_systemd_service() {
+  local start="${1:-1}"
+  local path="/etc/systemd/system/${FSG_SYSTEMD_SERVICE}"
+  local service_name="${FSG_SYSTEMD_SERVICE}"
+
+  out_info "Aktiviere Firestation Gateway Service..."
+
+  fsg_service_unit > "${path}"
 
   systemctl daemon-reload
   if [[ "${start}" -eq 1 ]]; then
