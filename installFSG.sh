@@ -53,6 +53,6 @@ ask "Soll firestation-gateway Webfrontend installiert werden?"
 if [[ "$ask_rc" -eq 0 ]]; then
     exit 0
 fi
-install_fsg_webfrontend  $(hostname).local 
+install_fsg_web
 
 echo

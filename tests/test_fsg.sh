@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Tests of app/fsg/fsg.func without root: system commands (systemctl,
+# apt-get, sudo, ...) are replaced by stubs which log their calls.
+#
+# Usage: tests/test_fsg.sh <path to a venv with firestation-gateway[web]>
+#   e.g. tests/test_fsg.sh ../firestation-gateway/venv
+
+set -u
+
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GW_VENV="$(cd "${1:?path to venv with firestation-gateway}" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "${TMP}"' EXIT
+FAILED=0
+
+fail() { echo "FAIL: $*"; FAILED=1; }
+not() { ! "$@"; }  # in this shell: the functions of fsg.func are known
+ok() { echo "ok:   $*"; }
+check() { # <description> <command...>
+  local description="$1"; shift
+  if "$@"; then ok "${description}"; else fail "${description}"; fi
+}
+
+# --- stubs ---
+STUBS="${TMP}/stubs"
+mkdir -p "${STUBS}"
+for cmd in systemctl apt-get a2dissite usermod; do
+  printf '#!/bin/bash\necho "%s $*" >> "%s/calls"\n' "${cmd}" "${TMP}" > "${STUBS}/${cmd}"
+done
+# pkaction --version: version from ${PKACTION_VERSION}
+cat > "${STUBS}/pkaction" <<'EOF'
+#!/bin/bash
+echo "pkaction version ${PKACTION_VERSION}"
+EOF
+# sudo -u <user> <command>: run as the current user
+cat > "${STUBS}/sudo" <<'EOF'
+#!/bin/bash
+[[ "$1" == "-u" ]] && shift 2
+exec "$@"
+EOF
+chmod +x "${STUBS}"/*
+export PATH="${STUBS}:${PATH}"
+
+# fake installation: wrappers of the given venv
+new_install() { # <dir> [old]
+  mkdir -p "$1/venv/bin"
+  for app in python3 firestation-gw firestation-gw-web; do
+    if [[ "${2:-}" == "old" ]]; then
+      printf '#!/bin/bash\nexit 1\n' > "$1/venv/bin/${app}"
+    else
+      printf '#!/bin/bash\nexec "%s/bin/%s" "$@"\n' "${GW_VENV}" "${app}" > "$1/venv/bin/${app}"
+    fi
+    chmod +x "$1/venv/bin/${app}"
+  done
+}
+
+load() { # source the functions with the test paths
+  export FSG_INSTALL_PATH="$1"
+  export FSG_SYSTEMD_DIR="${TMP}/systemd"
+  export FSG_APACHE_DIR="${TMP}/apache2"
+  export FSG_SUDOERS_FILE="${TMP}/sudoers"
+  export FSG_POLKIT_DIR="${TMP}/polkit/rules.d"
+  mkdir -p "${FSG_SYSTEMD_DIR}"
+  unset __FSG_CORE_SOURCED__ __FSG_CORE_LOADED__
+  # shellcheck source=/dev/null
+  source "${SCRIPTS_DIR}/misc/core.func"
+  # shellcheck source=/dev/null
+  source "${SCRIPTS_DIR}/app/fsg/fsg.func"
+  core_load
+  FSG_USER="$(id -un)"
+  OPT_FORCE=1
+}
+
+verify_unit() { # <file>
+  command -v systemd-analyze >/dev/null || return 0
+  local out
+  out=$(systemd-analyze verify "$1" 2>&1 | grep -v "Failed to prepare filename\|not executable\|No such file")
+  [[ -z "${out}" ]] || { echo "${out}"; return 1; }
+}
+
+# --- gateway unit ---
+new_install "${TMP}/new"
+load "${TMP}/new"
+fsg_service_unit > "${TMP}/firestation-gateway.service"
+unit="$(cat "${TMP}/firestation-gateway.service")"
+check "new version: Type=notify" grep -q "^Type=notify" <<< "${unit}"
+check "new version: RuntimeDirectory" grep -q "^RuntimeDirectory=firestation-gateway" <<< "${unit}"
+check "new version: ExecReload with \$MAINPID" grep -qF 'ExecReload=/bin/kill -HUP $MAINPID' <<< "${unit}"
+check "never gives up restarting" grep -q "^StartLimitIntervalSec=0" <<< "${unit}"
+check "gateway unit is valid" verify_unit "${TMP}/firestation-gateway.service"
+
+new_install "${TMP}/old" old
+load "${TMP}/old"
+unit="$(fsg_service_unit)"
+check "old version: no Type=notify" not grep -q "Type=notify" <<< "${unit}"
+check "old version: no ExecReload" not grep -q "ExecReload" <<< "${unit}"
+check "old version: no web front-end" not fsg_supports_web
+
+# --- web unit ---
+load "${TMP}/new"
+check "new version: web front-end" fsg_supports_web
+fsg_web_service_unit > "${TMP}/firestation-gateway-web.service"
+unit="$(cat "${TMP}/firestation-gateway-web.service")"
+check "web unit: status file given" grep -q -- "--status-file /run/firestation-gateway/status.json" <<< "${unit}"
+check "web unit: journal group" grep -q "^SupplementaryGroups=systemd-journal" <<< "${unit}"
+check "web unit is valid" verify_unit "${TMP}/firestation-gateway-web.service"
+
+# --- polkit rule (start, stop, restart from the web front-end) ---
+rule_file="${TMP}/polkit/rules.d/50-firestation-gateway.rules"
+PKACTION_VERSION=0.105 setup_polkit_rule > /dev/null
+check "old polkit: no rule" test ! -e "${rule_file}"
+PKACTION_VERSION=122 setup_polkit_rule > /dev/null
+check "polkit rule written" test -f "${rule_file}"
+check "polkit restarted (loads the rule)" grep -q "^systemctl try-restart polkit.service$" "${TMP}/calls"
+check "polkit rule readable for polkitd" test "$(stat -c %a "${rule_file}")" = "644"
+rule="$(cat "${rule_file}")"
+check "rule: only the gateway unit" grep -qF 'action.lookup("unit") == "firestation-gateway.service"' <<< "${rule}"
+check "rule: only start, stop, restart" grep -qF '["start", "stop", "restart"].indexOf(action.lookup("verb"))' <<< "${rule}"
+check "rule: only the gateway user" grep -qF "subject.user == \"${FSG_USER}\"" <<< "${rule}"
+check "rule: no other result" test "$(grep -c "polkit.Result" <<< "${rule}")" = "1"
+check "installer adds the rule" grep -q "^  setup_polkit_rule$" "${SCRIPTS_DIR}/app/fsg/fsg.func"
+PKACTION_VERSION=0.106 check "polkit 0.106 supports JS" fsg_polkit_supports_js
+PKACTION_VERSION=0.105 check "polkit 0.105 does not" not fsg_polkit_supports_js
+PKACTION_VERSION=128 check "polkit 128 supports JS" fsg_polkit_supports_js
+
+# --- remove old PHP front-end ---
+site="$(hostname).local.conf"
+setup_apache() { # [other site]
+  rm -rf "${FSG_APACHE_DIR}" "${TMP}/calls"
+  mkdir -p "${FSG_APACHE_DIR}/sites-available" "${FSG_APACHE_DIR}/sites-enabled"
+  touch "${FSG_APACHE_DIR}/sites-available/${site}" "${FSG_APACHE_DIR}/sites-enabled/${site}"
+  touch "${FSG_APACHE_DIR}/sites-enabled/000-default.conf"
+  [[ -n "${1:-}" ]] && touch "${FSG_APACHE_DIR}/sites-enabled/$1"
+  echo "www-data ALL=..." > "${FSG_SUDOERS_FILE}"
+  mkdir -p "${FSG_INSTALL_PATH}/web"
+}
+
+setup_apache
+remove_old_webfrontend > /dev/null
+check "PHP site removed" test ! -e "${FSG_APACHE_DIR}/sites-available/${site}"
+check "sudoers rule removed" test ! -e "${FSG_SUDOERS_FILE}"
+check "PHP files removed" test ! -e "${FSG_INSTALL_PATH}/web"
+check "Apache purged" grep -q "apt-get purge -y -qq apache2" "${TMP}/calls"
+
+setup_apache other.conf
+output=$(remove_old_webfrontend)
+check "Apache kept for other sites" not grep -q "apt-get purge" "${TMP}/calls"
+check "warning about other sites" grep -q "other.conf" <<< "${output}"
+
+# --- password ---
+cp "${GW_VENV}/../src/firestation_gateway/config.example.yaml" "${FSG_INSTALL_PATH}/config.yaml" 2>/dev/null ||
+  "${FSG_INSTALL_PATH}/venv/bin/firestation-gw" --generate-config > "${FSG_INSTALL_PATH}/config.yaml"
+output=$(fsg_web_password)
+check "password set (non-interactive)" grep -q "password_hash: scrypt" "${FSG_INSTALL_PATH}/web.yaml"
+check "password shown" grep -q "Passwort der Weboberfläche" <<< "${output}"
+check "web.yaml only readable by owner" test "$(stat -c %a "${FSG_INSTALL_PATH}/web.yaml")" = "600"
+hash="$(grep "password_hash" "${FSG_INSTALL_PATH}/web.yaml")"
+output=$(fsg_web_password)
+check "update (non-interactive): password kept" test "$(grep "password_hash" "${FSG_INSTALL_PATH}/web.yaml")" = "${hash}"
+check "update (non-interactive): no new password shown" not grep -q "Passwort der Weboberfläche" <<< "${output}"
+
+# --- migration of version 1 ---
+cp "${GW_VENV}/../tests/data/config_v1.yaml" "${FSG_INSTALL_PATH}/config.yaml"
+check "v1 detected" fsg_config_is_v1 "${FSG_INSTALL_PATH}/config.yaml"
+fsg_offer_migration "${FSG_INSTALL_PATH}/config.yaml" > /dev/null
+check "converted to v2" not fsg_config_is_v1 "${FSG_INSTALL_PATH}/config.yaml"
+check "tokens moved to secrets.yaml" grep -q "tetracontrol_token" "${FSG_INSTALL_PATH}/secrets.yaml"
+check "converted config is valid" "${FSG_INSTALL_PATH}/venv/bin/firestation-gw" --check-config --config "${FSG_INSTALL_PATH}/config.yaml"
+
+if [[ "${FAILED}" -ne 0 ]]; then
+  echo "TESTS FAILED"
+  exit 1
+fi
+echo "all tests passed"

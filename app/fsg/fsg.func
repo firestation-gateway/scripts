@@ -2,10 +2,19 @@
 # Copyright (c) 2026 firestation-gateway
 # License: MIT | https://raw.githubusercontent.com/firestation-gateway/scripts/main/LICENSE
 
-FSG_INSTALL_PATH=/opt/firestation-gateway
+# paths can be overridden (e.g. for tests)
+FSG_INSTALL_PATH=${FSG_INSTALL_PATH:-/opt/firestation-gateway}
+FSG_SYSTEMD_DIR=${FSG_SYSTEMD_DIR:-/etc/systemd/system}
+FSG_APACHE_DIR=${FSG_APACHE_DIR:-/etc/apache2}
+FSG_SUDOERS_FILE=${FSG_SUDOERS_FILE:-/etc/sudoers.d/99-firestation-web}
+FSG_POLKIT_DIR=${FSG_POLKIT_DIR:-/etc/polkit-1/rules.d}
+FSG_POLKIT_RULE=50-firestation-gateway.rules
 FSG_USER=$USER
-WEB_USER=www-data
 FSG_SYSTEMD_SERVICE=firestation-gateway.service
+FSG_WEB_SYSTEMD_SERVICE=firestation-gateway-web.service
+FSG_WEB_PORT=8080
+# status file of the gateway (RuntimeDirectory of its unit)
+FSG_STATUS_FILE=/run/firestation-gateway/status.json
 
 fsg_latest_version() {
   version=$(curl -H "Cache-Control: no-cache" -fsSL https://raw.githubusercontent.com/firestation-gateway/scripts/main/app/fsg/latest_version)
@@ -94,7 +103,8 @@ install_fsg() {
   pip install -q --no-cache-dir --upgrade pip
 
   out_info "Installiere ${wheel_path}..."
-  pip install -q --no-cache-dir --force-reinstall ${wheel_path}
+  # with the optional web front-end (older versions ignore the extra)
+  pip install -q --no-cache-dir --force-reinstall "${wheel_path}[web]"
 
   if [[ -n "${bkp_path:-}" ]]; then
       # restore current config
@@ -106,8 +116,12 @@ install_fsg() {
   fi
 
   chown -R ${app_user}:${app_user} ${path}
+  # the configuration may contain tokens (the old web front-end set 660)
+  chmod 600 "${path}/config.yaml"
   # user need access to gpio
   usermod -aG gpio ${app_user}
+
+  fsg_offer_migration "${path}/config.yaml"
 
   # do not start the service with an invalid configuration, it would
   # only fail and restart over and over
@@ -143,13 +157,60 @@ fsg_supports_notify() {
   "${FSG_INSTALL_PATH}/venv/bin/python3" -c "import firestation_gateway.systemd" &>/dev/null
 }
 
+# Does the installed firestation-gateway support reload (SIGHUP) and the
+# status file?
+fsg_supports_reload() {
+  "${FSG_INSTALL_PATH}/venv/bin/python3" -c "import firestation_gateway.status" &>/dev/null
+}
+
+# Does the installed firestation-gateway contain the web front-end?
+fsg_supports_web() {
+  [[ -x "${FSG_INSTALL_PATH}/venv/bin/firestation-gw-web" ]] &&
+    "${FSG_INSTALL_PATH}/venv/bin/python3" -c "import firestation_gateway.web.app" &>/dev/null
+}
+
+# Is the configuration in the old format (version 1)?
+# <config_path>
+fsg_config_is_v1() {
+  ! grep -qE "^version:[[:space:]]*2" "${1}"
+}
+
+# Offer to convert a configuration of version 1 (only if valid).
+# <config_path>
+fsg_offer_migration() {
+  local cfg="${1}"
+  local app="${FSG_INSTALL_PATH}/venv/bin/firestation-gw"
+
+  if ! fsg_config_is_v1 "${cfg}" ||
+    ! "${app}" --help 2>/dev/null | grep -q -- "--migrate-config"; then
+    return 0
+  fi
+  if ! "${app}" --check-config --config "${cfg}" &>/dev/null; then
+    # invalid: reported by fsg_check_config, cannot be converted
+    return 0
+  fi
+  out_info "Die Konfiguration hat noch das alte Format (Version 1)."
+  ask "In das neue Format umwandeln? (Sicherung wird angelegt, Tokens werden nach secrets.yaml verschoben)"
+  if [[ "$ask_rc" -eq 1 ]]; then
+    # as user of the gateway: the new files belong to it
+    sudo -u "${FSG_USER}" "${app}" --migrate-config --config "${cfg}"
+  fi
+}
+
 # Output the systemd unit of firestation-gateway
 fsg_service_unit() {
   local app_path="${FSG_INSTALL_PATH}/venv/bin/firestation-gw"
   local app_wdir="${FSG_INSTALL_PATH}"
   local app_user="${FSG_USER}"
   local notify=""
+  local reload=""
 
+  if fsg_supports_reload; then
+    # status file in RAM (/run/firestation-gateway), reload with
+    # 'systemctl reload firestation-gateway'
+    reload="RuntimeDirectory=firestation-gateway
+ExecReload=/bin/kill -HUP \$MAINPID"
+  fi
   if fsg_supports_notify; then
     # the gateway sends READY=1 when started and WATCHDOG=1 every second
     # while healthy. WatchdogSec is longer than the stop timeout of the
@@ -168,6 +229,7 @@ StartLimitIntervalSec=0
 
 [Service]
 ${notify:+${notify}
+}${reload:+${reload}
 }WorkingDirectory=${app_wdir}
 ExecStart=${app_path}
 Restart=always
@@ -182,7 +244,7 @@ EOF
 # [<start> default 1: enable and start; 0: only enable]
 setup_systemd_service() {
   local start="${1:-1}"
-  local path="/etc/systemd/system/${FSG_SYSTEMD_SERVICE}"
+  local path="${FSG_SYSTEMD_DIR}/${FSG_SYSTEMD_SERVICE}"
   local service_name="${FSG_SYSTEMD_SERVICE}"
 
   out_info "Aktiviere Firestation Gateway Service..."
@@ -202,112 +264,187 @@ setup_systemd_service() {
 
 }
 
-# <server_name> <html_doc_root> <>
-install_fsg_webfrontend() {
-  local server_name="${1}" # $(hostname).local
-  local path=${2:-${FSG_INSTALL_PATH}/web}
-  local web_user=${3:-www-data}
+# Output the systemd unit of the web front-end
+fsg_web_service_unit() {
+  local path="${FSG_INSTALL_PATH}"
 
-  local key_file=/etc/ssl/private/Firestation-Gateway-self-signed.key
-  local crt_file=/etc/ssl/certs/Firestation-Gateway-self-signed.crt
-  local app_url=https://github.com/firestation-gateway/firestation-web/archive/refs/heads/main.tar.gz
+  cat <<EOF
+[Unit]
+Description=Firestation Gateway Web
+After=network.target ${FSG_SYSTEMD_SERVICE}
+StartLimitIntervalSec=0
 
-  out_info "Installiere firestation-web..."
+[Service]
+WorkingDirectory=${path}
+ExecStart=${path}/venv/bin/firestation-gw-web --config ${path}/config.yaml --status-file ${FSG_STATUS_FILE} --service ${FSG_SYSTEMD_SERVICE} --port ${FSG_WEB_PORT}
+Restart=always
+RestartSec=5
+User=${FSG_USER}
+# read the log of the gateway (journalctl) without sudo
+SupplementaryGroups=systemd-journal
 
-  if [[ -d "${path}" ]]; then
-    out "${INFO}${BOLD}Verzeichnis '${path}' existiert.${RESET}"
-    ask "Überschreiben?"
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# Remove the old PHP web front-end (firestation-web with Apache).
+# Apache and PHP are removed if Apache serves no other site.
+remove_old_webfrontend() {
+  local site="$(hostname).local.conf"
+  local others
+
+  if [[ -f "${FSG_APACHE_DIR}/sites-available/${site}" ]]; then
+    out_info "Entferne das alte PHP-Webfrontend..."
+    a2dissite "${site}" &>/dev/null || true
+    rm -f "${FSG_APACHE_DIR}/sites-available/${site}"
+  fi
+  rm -f "${FSG_SUDOERS_FILE}"
+  rm -rf "${FSG_INSTALL_PATH}/web"
+
+  if [[ ! -d "${FSG_APACHE_DIR}" ]]; then
+    return 0
+  fi
+  others=$(find "${FSG_APACHE_DIR}/sites-enabled" -mindepth 1 \
+    -not -name "000-default.conf" -not -name "${site}" -printf "%f " 2>/dev/null)
+  if [[ -n "${others}" ]]; then
+    out_warn "Apache wird noch für andere Webseiten verwendet (${others}) und wird nicht entfernt."
+    systemctl reload apache2 &>/dev/null || true
+    return 0
+  fi
+  out_info "Deinstalliere Apache und PHP (nicht mehr benötigt)..."
+  systemctl disable --now apache2 &>/dev/null || true
+  apt-get purge -y -qq apache2 libapache2-mod-php php php-yaml php-symfony-yaml &>/dev/null || true
+  out "${TAB}Nicht mehr benötigte Abhängigkeiten können mit 'sudo apt autoremove' entfernt werden."
+}
+
+# Set the password of the web front-end (ask if one is set already).
+fsg_web_password() {
+  local web_cfg="${FSG_INSTALL_PATH}/web.yaml"
+  local app="${FSG_INSTALL_PATH}/venv/bin/firestation-gw-web"
+  local cfg="${FSG_INSTALL_PATH}/config.yaml"
+  local password
+
+  if [[ -f "${web_cfg}" ]] && grep -q "password_hash: scrypt" "${web_cfg}"; then
+    # OPT_FORCE answers every question with yes; here that would replace
+    # the password on every (unattended) update
+    if [[ "${OPT_FORCE:-0}" -eq 1 ]]; then
+      out_info "Weboberfläche: Das bisherige Passwort bleibt erhalten."
+      return 0
+    fi
+    ask "Für die Weboberfläche ist ein Passwort gesetzt. Ändern?"
     if [[ "$ask_rc" -eq 0 ]]; then
-      out_warn "Installation abgebrochen."
-      return
+      return 0
     fi
   fi
-  
-  mkdir -p ${path}
-  find ${path} -xdev -mindepth 1 -delete
-  out_info "Download firestation-web..."
-  
-  cd ${path}
-  curl --progress-bar -L ${app_url} | tar -xzf - --strip-components 1
-  chown -R ${web_user}:${web_user} ${path}
 
-  out_info "Installiere Abhängigkeiten..."
-  # install dependency
-  apt update -qq
-  # TODO: use composer
-  apt install -qqq -y apache2 php php-symfony-yaml php-yaml libapache2-mod-php
-
-  a2dissite ${server_name}.conf &>/dev/null || true
-
-  service apache2 restart
-
-  a2enmod rewrite >/dev/null
-  # enable SSL
-  a2enmod ssl >/dev/null
-  if [[ ! -f $key_file || ! -f $crt_file ]]; then
-    out_info "Generate SSL cert..."
-    openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
-        -keyout $key_file \
-        -out $crt_file \
-        -subj "/C=DE/O=Firestation-Gateway/CN=${server_name}"
-  else
-    out_info "SSL cert exists. Do not generate new one."
+  if [[ "${OPT_FORCE:-0}" -eq 1 ]]; then
+    # no terminal: random password, shown once
+    password=$(openssl rand -base64 12)
+    # output hidden: only warnings about the missing terminal
+    if ! printf '%s\n%s\n' "${password}" "${password}" |
+      sudo -u "${FSG_USER}" "${app}" --config "${cfg}" --set-password &>/dev/null; then
+      out_err "Das Passwort der Weboberfläche konnte nicht gesetzt werden."
+      return 1
+    fi
+    out_warn "Passwort der Weboberfläche: ${BOLD}${password}${RESET} (bitte notieren und in der Oberfläche ändern)"
+    return 0
   fi
-  # copy site config
 
-  sh -c 'cat <<EOF > '/etc/apache2/sites-available/${server_name}.conf'
-Listen 8080
-<VirtualHost *:8080>
-    ServerName "'${server_name}'.conf"
-    DocumentRoot "'${path}'"
-    <Directory '${path}'>
-        AllowOverride All
-        Require all granted
-    </Directory>
-    SSLEngine on
-    SSLCertificateFile      '$crt_file'
-    SSLCertificateKeyFile   '$key_file'
+  out "Passwort für die Weboberfläche festlegen (mindestens 8 Zeichen):"
+  until sudo -u "${FSG_USER}" "${app}" --config "${cfg}" --set-password; do
+    out_warn "Bitte erneut eingeben."
+  done
+}
 
-</VirtualHost>
-EOF'
-  # disable default site
-  # a2dissite 000-default.conf 
-  # enable website
-  a2ensite ${server_name}.conf >/dev/null
-  service apache2 reload
+# Output the polkit rule: the gateway user may start, stop and restart
+# the gateway unit (web front-end), nothing else.
+fsg_polkit_rule() {
+  cat <<EOF
+// Firestation Gateway: the web front-end (user ${FSG_USER}) may start,
+// stop and restart the gateway service. Written by the installer.
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "${FSG_SYSTEMD_SERVICE}" &&
+      ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0 &&
+      subject.user == "${FSG_USER}") {
+    return polkit.Result.YES;
+  }
+});
+EOF
+}
 
-  grant_permissions_website
+# Does polkit read JavaScript rules (version 0.106 and newer)?
+fsg_polkit_supports_js() {
+  local version
+  version=$(pkaction --version 2>/dev/null | awk '{print $NF}')
+  [[ -n "${version}" ]] || return 1
+  # "0.105" -> old; "122" -> new
+  [[ "${version}" != 0.* ]] || [[ "${version#0.}" -ge 106 ]] 2>/dev/null
+}
+
+# Allow the web front-end to start, stop and restart the gateway.
+setup_polkit_rule() {
+  if ! command -v pkaction &>/dev/null; then
+    out_info "Installiere polkit (Starten/Stoppen über die Weboberfläche)..."
+    apt-get install -y -qq polkitd &>/dev/null ||
+      apt-get install -y -qq policykit-1 &>/dev/null || true
+  fi
+  if ! fsg_polkit_supports_js; then
+    out_warn "polkit fehlt oder ist zu alt (< 0.106): Das Gateway kann nicht über die Weboberfläche gestartet und gestoppt werden."
+    return 0
+  fi
+  mkdir -p "${FSG_POLKIT_DIR}"
+  fsg_polkit_rule > "${FSG_POLKIT_DIR}/${FSG_POLKIT_RULE}"
+  chmod 644 "${FSG_POLKIT_DIR}/${FSG_POLKIT_RULE}"
+  # polkitd watches the rules directories, but a daemon that was running
+  # while polkitd was removed and installed again misses the new rule:
+  # restart it if it runs (otherwise D-Bus starts it on demand)
+  systemctl try-restart polkit.service &>/dev/null || true
+  out_ok "Weboberfläche darf das Gateway starten, stoppen und neu starten (polkit)."
+}
+
+setup_web_service() {
+  local path="${FSG_SYSTEMD_DIR}/${FSG_WEB_SYSTEMD_SERVICE}"
+
+  out_info "Aktiviere Webfrontend Service..."
+  fsg_web_service_unit > "${path}"
+  systemctl daemon-reload
+  systemctl enable --now "${FSG_WEB_SYSTEMD_SERVICE}"
+  systemctl restart "${FSG_WEB_SYSTEMD_SERVICE}"
+  out_ok "Service aktiv: ${FSG_WEB_SYSTEMD_SERVICE}"
+}
+
+# Install the web front-end (part of firestation-gateway, separate
+# service). Replaces the old PHP web front-end.
+install_fsg_web() {
+  local local_ip
+
+  if ! fsg_supports_web; then
+    out_warn "Die installierte Version von firestation-gateway enthält keine Weboberfläche."
+    return 0
+  fi
+  if ! command -v openssl &>/dev/null; then
+    out_info "Installiere openssl (für das Zertifikat)..."
+    apt-get install -y -qq openssl
+  fi
+
+  # frees port ${FSG_WEB_PORT}
+  remove_old_webfrontend
+  fsg_web_password
+  setup_polkit_rule
+  setup_web_service
 
   local_ip=$(get_current_ip)
   out
   out "Webfrontend"
-  out "${TAB}url: https://localhost:8080"
+  out "${TAB}url: https://$(hostname).local:${FSG_WEB_PORT}"
   if [[ -n "$local_ip" ]]; then
-    out "${TAB}url: https://${local_ip}:8080"
+    out "${TAB}url: https://${local_ip}:${FSG_WEB_PORT}"
   fi
-  out "Konfigurationsdatei unter '${path}/conf/config.ini'"
-  out "${TAB}Benutzer: admin"
-  out "${TAB}Passwort: admin"
+  out "${TAB}Beim ersten Aufruf warnt der Browser vor dem selbst erstellten"
+  out "${TAB}Zertifikat, die Ausnahme muss einmal bestätigt werden."
   out
 
   out_ok "Firestation Webfrontend Installation erfolgreich."
-}
-
-# Grant the web app the necessary permissions
-# <systemd_service> [<web_user> default www-data]
-grant_permissions_website() {
-  local web_user=${1:-${WEB_USER}}
-  local systemd_service="${FSG_SYSTEMD_SERVICE}"  # firestation-gateway.service
-  local cfg_path="${FSG_INSTALL_PATH}/config.yaml"
-  local path=""
-
-  # web-frontend need this
-  # TODO: find a better solution for this
-  sh -c 'cat <<EOF > /etc/sudoers.d/99-firestation-web
-'${web_user}' ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart '$systemd_service'
-'${web_user}' ALL=(ALL) NOPASSWD: /usr/bin/journalctl -u '$systemd_service' -n 40 --no-pager
-EOF'
-
-  chgrp ${web_user} ${cfg_path}
-  chmod 0660 ${cfg_path}
 }
