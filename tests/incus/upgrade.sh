@@ -1,15 +1,17 @@
 # shellcheck shell=bash
 # Upgrade test (run.sh --upgrade), sourced by run.sh:
 #   1. 1.0.0 with the released installer and the PHP web front-end
-#   2. update to 1.0.1 with the released installer
+#   2. update to 1.0.1 with the released installer, web front-end
+#      answered with "Nein": the installed one has to be kept
 #   3. update to the current gateway with the current installer. The
 #      configuration has IDs without quotes, like the example configuration
 #      of 1.0.x: the installer has to refuse the update, 1.0.1 keeps running
 #   4. IDs corrected, installer again: configuration converted to version 2,
 #      then all checks of verify.sh
 
-# released installer of 1.0.0; for 1.0.1 only latest_version differs
-OLD_INSTALLER=ba165f20f5971e0d9d09c068df1459b8be5488b3
+# released installer of 1.0.1 (scripts/main); used for 1.0.0 too, only
+# latest_version differs
+OLD_INSTALLER=4002eabf2661266a95f996b1352fdf53851141d9
 OLD_VERSIONS=(1.0.0 1.0.1)
 PHP_WEB_PATH=firestation-gateway/firestation-web/archive/refs/heads/main.tar.gz
 RAW_DIR=fakehub/raw/firestation-gateway/scripts
@@ -48,10 +50,16 @@ verify_upgrade() { # <mode> <version>
 gateway_pid() {
   in_instance systemctl show --property MainPID --value firestation-gateway.service
 }
+# content, owner and mode of all files of the PHP web front-end
+php_web_state() {
+  in_instance sh -c "cd /opt/firestation-gateway/web &&
+    find . -type f -exec sha256sum {} + | sort -k 2 &&
+    find . -printf '%p %u %g %m\\n' | sort"
+}
 config_sum() { in_instance sha256sum /opt/firestation-gateway/config.yaml; }
 
 upgrade_test() { # sets ${pw}
-  local sum pid text
+  local sum pid text web
 
   step "Install 1.0.0 (released installer)"
   # the old installer needs python3-venv, provision.sh removed it
@@ -68,15 +76,26 @@ upgrade_test() { # sets ${pw}
   step "Verify 1.0.0"
   verify_upgrade old 1.0.0
   sum="$(config_sum)"
+  # own setting of the web front-end
+  in_instance sh -c \
+    'echo "; kept by update" >> /opt/firestation-gateway/web/conf/config.ini'
+  web="$(php_web_state)"
 
-  step "Update 1.0.0 -> 1.0.1 (released installer)"
+  step "Update 1.0.0 -> 1.0.1 (released installer), web front-end: Nein"
   publish old 1.0.1
-  install "${WORK}/install-1.0.1.log"
+  install_answers "${WORK}/install-1.0.1.log" "1 2"
   step "Verify 1.0.1"
   verify_upgrade old 1.0.1
   [[ "$(config_sum)" == "${sum}" ]] ||
     { echo "FAIL: configuration changed"; exit 1; }
   echo "ok:   configuration kept"
+  [[ "$(php_web_state)" == "${web}" ]] ||
+    { echo "FAIL: PHP web front-end changed"; exit 1; }
+  echo "ok:   PHP web front-end kept (files, owner, mode)"
+  in_instance sudo -u www-data test -r /opt/firestation-gateway/config.yaml \
+    -a -w /opt/firestation-gateway/config.yaml ||
+    { echo "FAIL: PHP web front-end cannot write the configuration"; exit 1; }
+  echo "ok:   PHP web front-end can read and write the configuration"
 
   step "Update 1.0.1 -> ${version}, configuration with IDs without quotes"
   pid="$(gateway_pid)"

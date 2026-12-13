@@ -115,6 +115,11 @@ install() { # <log file>: the install command of the README as user pi
     tee "$1"
   return "${PIPESTATUS[0]}"
 }
+install_answers() { # <log file> <answers>: numbers (1 = Ja, 2 = Nein)
+  in_instance su - pi -c "printf '%s\\n' $2 | ${INSTALL_CMD}" 2>&1 |
+    tee "$1"
+  return "${PIPESTATUS[0]}"
+}
 password() { # <log file>: password shown by the installer
   sed 's/\x1b\[[0-9;]*m//g' "$1" |
     sed -n 's/.*Passwort der Weboberfläche: \([^ ]*\) .*/\1/p' | tail -1
