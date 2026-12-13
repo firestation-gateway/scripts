@@ -15,7 +15,13 @@ The script installs or updates firestation-gateway in
 web front-end (`https://<host>.local:8080`, own service
 `firestation-gateway-web`). On update, only the virtual environment is
 replaced; the configuration, secrets, password of the web front-end and
-the backups are kept. An old PHP web front-end (Apache) is removed.
+the backups are kept.
+
+The old PHP web front-end (Apache) does not work with version 2.0.0 and
+newer. Before anything is changed, the installer points this out and asks
+whether to go on: with "Nein" the update ends and nothing is changed, with
+"Ja" the old front-end is removed after the update, whether or not the new
+one is installed.
 
 Before an update, the new version is installed in a temporary directory
 and checks the existing configuration. If it is invalid (e.g. IDs without

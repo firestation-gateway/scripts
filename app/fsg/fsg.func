@@ -378,12 +378,56 @@ WantedBy=multi-user.target
 EOF
 }
 
-# Remove the old PHP web front-end (firestation-web with Apache).
+# Is the old PHP web front-end (firestation-web with Apache) installed?
+fsg_has_old_web() {
+  [[ -f "${FSG_APACHE_DIR}/sites-available/$(hostname).local.conf" ||
+    -f "${FSG_SUDOERS_FILE}" || -d "${FSG_INSTALL_PATH}/web" ]]
+}
+
+# Before an update to 2.0.0 or newer: the old PHP web front-end does not
+# work with it and will be removed, the user has to agree.
+# <version to install>
+# return: 0 to go on, 1 if the user refused
+fsg_confirm_old_web_removal() {
+  local version="${1}"
+
+  if [[ "${version%%.*}" -lt 2 ]] || ! fsg_has_old_web; then
+    return 0
+  fi
+  out ""
+  out_warn "Das bisherige Webfrontend ist ab Version 2.0.0 nicht mehr kompatibel!"
+  out "${TAB}Beim Update auf Version ${version} wird es gelöscht, einschließlich seiner"
+  out "${TAB}Einstellungen und seines Passworts (${FSG_INSTALL_PATH}/web)."
+  out "${TAB}Apache und PHP werden deinstalliert, wenn keine andere Webseite sie verwendet."
+  out "${TAB}Die Konfiguration des Gateways bleibt erhalten."
+  out "${TAB}Nach dem Update kann stattdessen das neue Webfrontend installiert werden."
+  out ""
+  ask "Update durchführen und das alte Webfrontend löschen?" || true
+  [[ "${ask_rc:-0}" -eq 1 ]]
+}
+
+# After an update, whatever is answered to the installation of the web
+# front-end: remove the old one, run the new one with the new version.
+fsg_finish_web_update() {
+  if ! fsg_supports_web; then
+    return 0
+  fi
+  remove_old_webfrontend
+  if [[ -f "${FSG_SYSTEMD_DIR}/${FSG_WEB_SYSTEMD_SERVICE}" ]]; then
+    # only if it is running
+    systemctl try-restart "${FSG_WEB_SYSTEMD_SERVICE}"
+  fi
+}
+
+# Remove the old PHP web front-end, if installed.
 # Apache and PHP are removed if Apache serves no other site.
 remove_old_webfrontend() {
   local site="$(hostname).local.conf"
   local others
 
+  if ! fsg_has_old_web; then
+    return 0
+  fi
   if [[ -f "${FSG_APACHE_DIR}/sites-available/${site}" ]]; then
     out_info "Entferne das alte PHP-Webfrontend..."
     a2dissite "${site}" &>/dev/null || true
